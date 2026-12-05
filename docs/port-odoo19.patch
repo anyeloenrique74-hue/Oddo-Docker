@@ -1,0 +1,632 @@
+diff --git original/l10n_pe_accounting_pro/__manifest__.py odoo19/l10n_pe_accounting_pro/__manifest__.py
+index 1841312..c45084b 100644
+--- original/l10n_pe_accounting_pro/__manifest__.py
++++ odoo19/l10n_pe_accounting_pro/__manifest__.py
+@@ -71,7 +71,7 @@ Notas importantes de honestidad técnica (para que sepas exactamente qué automa
+   siguen reglas específicas de la R.S. 037-2002 y 058-2006/SUNAT; revísalas para tu caso antes de
+   activar el cálculo automático en producción.
+     """,
+-    'version': '18.0.2.0.0',
++    'version': '19.0.2.0.0',
+     'category': 'Accounting/Localizations',
+     'author': "Designweblp",
+     'maintainer': "Designweblp",
+diff --git original/l10n_pe_accounting_pro/models/account_move.py odoo19/l10n_pe_accounting_pro/models/account_move.py
+index 56bbfb7..236b404 100644
+--- original/l10n_pe_accounting_pro/models/account_move.py
++++ odoo19/l10n_pe_accounting_pro/models/account_move.py
+@@ -8,13 +8,18 @@ PERCEPTION_ISSUE_TYPES = ('out_invoice', 'out_refund')
+ class AccountMove(models.Model):
+     _inherit = 'account.move'
+ 
++    # groups=: estos campos leen modelos accesibles solo al grupo Contador; sin la restricción,
++    # un usuario con el grupo estándar "Facturación" no podía ni abrir una factura (AccessError).
+     l10n_pe_detraction_ids = fields.One2many(
+-        'l10n_pe_accounting.detraction', 'move_id', string="Detracciones (SPOT)")
++        'l10n_pe_accounting.detraction', 'move_id', string="Detracciones (SPOT)",
++        groups="l10n_pe_accounting_pro.group_l10n_pe_accounting_user")
+     l10n_pe_is_subject_to_detraction = fields.Boolean(
+         compute='_compute_l10n_pe_is_subject_to_detraction', store=True)
+     l10n_pe_perception_ids = fields.One2many(
+-        'l10n_pe_accounting.perception', 'invoice_id', string="Percepciones")
+-    l10n_pe_retention_count = fields.Integer(compute='_compute_l10n_pe_retention_count')
++        'l10n_pe_accounting.perception', 'invoice_id', string="Percepciones",
++        groups="l10n_pe_accounting_pro.group_l10n_pe_accounting_user")
++    l10n_pe_retention_count = fields.Integer(
++        compute='_compute_l10n_pe_retention_count', groups="l10n_pe_accounting_pro.group_l10n_pe_accounting_user")
+ 
+     @api.depends('invoice_line_ids.product_id.product_tmpl_id.l10n_pe_detraction_category_id')
+     def _compute_l10n_pe_is_subject_to_detraction(self):
+@@ -70,7 +75,7 @@ class AccountMove(models.Model):
+                 'quantity': 1.0, 'price_unit': perception_amount, 'tax_ids': [(5, 0, 0)],
+             })],
+         })
+-        perception = self.env['l10n_pe_accounting.perception'].create({
++        perception = self.env['l10n_pe_accounting.perception'].sudo().create({
+             'direction': 'issued', 'partner_id': self.partner_id.id, 'invoice_id': self.id,
+             'base_amount': base_amount, 'rate': rate, 'date': self.invoice_date or fields.Date.context_today(self),
+             'company_id': company.id,
+@@ -81,11 +86,20 @@ class AccountMove(models.Model):
+         for move in self:
+             if move.state == 'draft' and move._l10n_pe_accounting_is_perception_applicable():
+                 move._l10n_pe_accounting_apply_perception()
+-        res = super().action_post()
+-        for move in self:
++        return super().action_post()
++
++    def _post(self, soft=True):
++        # Antes esto vivía en action_post(), pero Odoo publica algunos comprobantes llamando
++        # directamente a _post() (p. ej. las facturas/boletas que genera el Punto de Venta), y
++        # esas ventas no llegaban al Registro de Ventas (PLE). action_post() llama a _post(),
++        # así que aquí se cubren ambos casos (las dos funciones son idempotentes).
++        # sudo(): la línea PLE y la detracción son registros de control que genera el sistema;
++        # quien publica (un facturador, un cajero) no necesita el grupo Contador.
++        posted = super()._post(soft=soft)
++        for move in posted.sudo():
+             move._l10n_pe_accounting_create_detraction_if_needed()
+             move._l10n_pe_accounting_create_ple_line()
+-        return res
++        return posted
+ 
+     # ------------------------------------------------------------------
+     # Registro de Compras / Ventas (PLE)
+diff --git original/l10n_pe_accounting_pro/models/l10n_pe_accounting_closing_log.py odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_closing_log.py
+index d65f072..34bc3ef 100644
+--- original/l10n_pe_accounting_pro/models/l10n_pe_accounting_closing_log.py
++++ odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_closing_log.py
+@@ -25,10 +25,10 @@ class L10nPeAccountingClosingLog(models.Model):
+         ('done', 'Cerrado'),
+     ], string="Estado", default='in_progress', required=True)
+ 
+-    _sql_constraints = [
+-        ('uniq_company_period', 'unique(company_id, period)',
+-         'Ya existe un registro de cierre para esta empresa y periodo.'),
+-    ]
++    _uniq_company_period = models.Constraint(
++        'unique(company_id, period)',
++        'Ya existe un registro de cierre para esta empresa y periodo.',
++    )
+ 
+     def action_mark_done(self):
+         self.write({'state': 'done'})
+diff --git original/l10n_pe_accounting_pro/models/l10n_pe_accounting_detraction_category.py odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_detraction_category.py
+index 458cccf..0afbd7a 100644
+--- original/l10n_pe_accounting_pro/models/l10n_pe_accounting_detraction_category.py
++++ odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_detraction_category.py
+@@ -22,6 +22,7 @@ class L10nPeAccountingDetractionCategory(models.Model):
+     active = fields.Boolean(default=True)
+     note = fields.Char(string="Nota")
+ 
+-    _sql_constraints = [
+-        ('uniq_code', 'unique(code)', 'Ya existe una categoría de detracción con ese código.'),
+-    ]
++    _uniq_code = models.Constraint(
++        'unique(code)',
++        'Ya existe una categoría de detracción con ese código.',
++    )
+diff --git original/l10n_pe_accounting_pro/models/l10n_pe_accounting_plame_period.py odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_plame_period.py
+index 82da113..7e49668 100644
+--- original/l10n_pe_accounting_pro/models/l10n_pe_accounting_plame_period.py
++++ odoo19/l10n_pe_accounting_pro/models/l10n_pe_accounting_plame_period.py
+@@ -59,10 +59,10 @@ class L10nPeAccountingPlamePeriod(models.Model):
+                                  currency_field='currency_id')
+     state = fields.Selection([('draft', 'Borrador'), ('exported', 'Exportado')], default='draft')
+ 
+-    _sql_constraints = [
+-        ('uniq_company_period', 'unique(company_id, period)',
+-         'Ya existe un periodo PLAME para esta empresa.'),
+-    ]
++    _uniq_company_period = models.Constraint(
++        'unique(company_id, period)',
++        'Ya existe un periodo PLAME para esta empresa.',
++    )
+ 
+     @api.depends('line_ids.gross_income', 'line_ids.essalud_contribution', 'line_ids.net_pay')
+     def _compute_totals(self):
+diff --git original/l10n_pe_accounting_pro/security/l10n_pe_accounting_groups.xml odoo19/l10n_pe_accounting_pro/security/l10n_pe_accounting_groups.xml
+index 50c8ede..4dda3a8 100644
+--- original/l10n_pe_accounting_pro/security/l10n_pe_accounting_groups.xml
++++ odoo19/l10n_pe_accounting_pro/security/l10n_pe_accounting_groups.xml
+@@ -5,9 +5,16 @@
+         <field name="sequence">16</field>
+     </record>
+ 
++    <!-- Odoo 19: res.groups.category_id -> privilege_id (res.groups.privilege) -->
++    <record id="res_groups_privilege_l10n_pe_accounting" model="res.groups.privilege">
++        <field name="name">Contabilidad Perú</field>
++        <field name="category_id" ref="module_category_l10n_pe_accounting"/>
++        <field name="sequence">16</field>
++    </record>
++
+     <record id="group_l10n_pe_accounting_user" model="res.groups">
+         <field name="name">Contador</field>
+-        <field name="category_id" ref="module_category_l10n_pe_accounting"/>
++        <field name="privilege_id" ref="res_groups_privilege_l10n_pe_accounting"/>
+         <field name="implied_ids" eval="[(4, ref('base.group_user'))]"/>
+         <field name="comment">Registra detracciones, retenciones/percepciones, genera el PLE y usa el
+             asistente de cierre. No puede cambiar la configuración tributaria de la empresa.</field>
+@@ -15,9 +22,9 @@
+ 
+     <record id="group_l10n_pe_accounting_manager" model="res.groups">
+         <field name="name">Contador Jefe / Administrador</field>
+-        <field name="category_id" ref="module_category_l10n_pe_accounting"/>
++        <field name="privilege_id" ref="res_groups_privilege_l10n_pe_accounting"/>
+         <field name="implied_ids" eval="[(4, ref('group_l10n_pe_accounting_user')), (4, ref('base.group_system'))]"/>
+-        <field name="users" eval="[(4, ref('base.user_admin'))]"/>
++        <field name="user_ids" eval="[(4, ref('base.user_admin'))]"/>
+         <field name="comment">Configura el régimen tributario, agente de retención/percepción, tasas y
+             catálogos de detracción, y aprueba el cierre contable.</field>
+     </record>
+diff --git original/l10n_pe_accounting_pro/views/account_config_menus.xml odoo19/l10n_pe_accounting_pro/views/account_config_menus.xml
+index 88ce1db..f5288a9 100644
+--- original/l10n_pe_accounting_pro/views/account_config_menus.xml
++++ odoo19/l10n_pe_accounting_pro/views/account_config_menus.xml
+@@ -31,10 +31,13 @@
+     <menuitem id="menu_l10n_pe_accounting_tag" name="Etiquetas de cuenta"
+               parent="account.account_account_menu" action="action_account_tag"
+               groups="account.group_account_manager" sequence="10"/>
++    <!-- Odoo 19 eliminó el submenú Configuración > Bancos (account.account_banks_menu);
++         las dos acciones nativas siguen existiendo, así que se cuelgan de
++         Configuración > Contabilidad junto a las otras dos pantallas. -->
+     <menuitem id="menu_l10n_pe_accounting_bank_statement" name="Extractos bancarios"
+-              parent="account.account_banks_menu" action="account.action_bank_statement_tree"
+-              groups="account.group_account_manager" sequence="2"/>
++              parent="account.account_account_menu" action="account.action_bank_statement_tree"
++              groups="account.group_account_manager" sequence="11"/>
+     <menuitem id="menu_l10n_pe_accounting_cash_register" name="Cajas registradoras"
+-              parent="account.account_banks_menu" action="account.action_view_bank_statement_tree"
+-              groups="account.group_account_manager" sequence="4"/>
++              parent="account.account_account_menu" action="account.action_view_bank_statement_tree"
++              groups="account.group_account_manager" sequence="12"/>
+ </odoo>
+diff --git original/l10n_pe_accounting_pro/views/account_move_views.xml odoo19/l10n_pe_accounting_pro/views/account_move_views.xml
+index a00e3fb..78fcc3d 100644
+--- original/l10n_pe_accounting_pro/views/account_move_views.xml
++++ odoo19/l10n_pe_accounting_pro/views/account_move_views.xml
+@@ -17,12 +17,14 @@
+             </xpath>
+             <xpath expr="//div[@name='button_box']" position="inside">
+                 <button name="action_l10n_pe_view_retentions" type="object" class="oe_stat_button"
+-                        icon="fa-percent" invisible="l10n_pe_retention_count == 0">
++                        icon="fa-percent" invisible="l10n_pe_retention_count == 0"
++                        groups="l10n_pe_accounting_pro.group_l10n_pe_accounting_user">
+                     <field name="l10n_pe_retention_count" widget="statinfo" string="Retenciones"/>
+                 </button>
+             </xpath>
+             <xpath expr="//notebook" position="inside">
+                 <page string="Perú - Contabilidad Pro" name="l10n_pe_accounting_pro"
++                      groups="l10n_pe_accounting_pro.group_l10n_pe_accounting_user"
+                       invisible="not l10n_pe_is_subject_to_detraction and move_type not in ('out_invoice','out_refund')">
+                     <group string="Detracción (SPOT)" invisible="not l10n_pe_is_subject_to_detraction">
+                         <field name="l10n_pe_detraction_ids" nolabel="1">
+diff --git original/l10n_pe_accounting_pro/views/l10n_pe_accounting_menus.xml odoo19/l10n_pe_accounting_pro/views/l10n_pe_accounting_menus.xml
+index 9372a6a..4521c77 100644
+--- original/l10n_pe_accounting_pro/views/l10n_pe_accounting_menus.xml
++++ odoo19/l10n_pe_accounting_pro/views/l10n_pe_accounting_menus.xml
+@@ -4,7 +4,6 @@
+         <field name="name">Ajustes</field>
+         <field name="res_model">res.config.settings</field>
+         <field name="view_mode">form</field>
+-        <field name="target">inline</field>
+         <field name="context">{'module': 'l10n_pe_accounting_pro'}</field>
+     </record>
+ 
+diff --git original/pe_edi_sunat/__manifest__.py odoo19/pe_edi_sunat/__manifest__.py
+index 23778e7..6f13017 100644
+--- original/pe_edi_sunat/__manifest__.py
++++ odoo19/pe_edi_sunat/__manifest__.py
+@@ -26,7 +26,7 @@ siguiendo la documentación pública de SUNAT pero no pudo probarse en vivo por
+ Client ID/Secret; confirma con el Manual del Programador vigente la URL exacta de envío antes de usarlo
+ en Producción.
+     """,
+-    'version': '18.0.1.0.0',
++    'version': '19.0.1.0.0',
+     'author': "Designweblp",
+     'maintainer': "Designweblp",
+     'category': 'Accounting/Localizations',
+@@ -38,7 +38,7 @@ en Producción.
+     'images': ['static/description/banner.png'],
+     'depends': ['l10n_pe', 'l10n_latam_invoice_document', 'account_debit_note', 'account', 'mail'],
+     'external_dependencies': {
+-        'python': ['cryptography', 'OpenSSL', 'lxml', 'qrcode'],
++        'python': ['cryptography', 'lxml', 'qrcode'],
+     },
+     'data': [
+         'security/pe_edi_groups.xml',
+diff --git original/pe_edi_sunat/models/account_move.py odoo19/pe_edi_sunat/models/account_move.py
+index 14bc754..e9d5dcc 100644
+--- original/pe_edi_sunat/models/account_move.py
++++ odoo19/pe_edi_sunat/models/account_move.py
+@@ -95,7 +95,9 @@ class AccountMove(models.Model):
+             raise UserError(self.env._("Este comprobante no requiere Facturación Electrónica SUNAT."))
+         if self.state != 'posted':
+             raise UserError(self.env._("Valida (publica) el comprobante antes de generar el XML."))
+-        certificate = self.company_id.l10n_pe_edi_certificate_id
++        # sudo(): firmar no exige que el usuario (p. ej. un cajero del POS) pueda leer el
++        # certificado ni su contraseña; solo el servidor los usa.
++        certificate = self.company_id.sudo().l10n_pe_edi_certificate_id
+         if not certificate:
+             raise UserError(self.env._(
+                 "Configura y valida un certificado digital en Contabilidad > Configuración > "
+@@ -145,9 +147,11 @@ class AccountMove(models.Model):
+     # ------------------------------------------------------------------
+     def action_l10n_pe_edi_generate_and_send(self):
+         for move in self:
+-            if move.l10n_pe_edi_state not in ('to_send', 'error', 'rejected'):
+-                move._l10n_pe_edi_generate_and_sign()
+-            elif not move.l10n_pe_edi_xml_file:
++            # "Generar y enviar" arma el XML con los datos actuales, salvo que ya esté generado y solo
++            # espere su envío ('to_send'). El original reutilizaba el XML también tras un error o un
++            # rechazo: corregir los datos no servía de nada y SUNAT volvía a rechazar el mismo XML.
++            # Para reenviar el mismo XML (p. ej. tras un corte de red) está "Reintentar envío a SUNAT".
++            if move.l10n_pe_edi_state != 'to_send' or not move.l10n_pe_edi_xml_file:
+                 move._l10n_pe_edi_generate_and_sign()
+             move._l10n_pe_edi_send()
+         return True
+@@ -161,7 +165,7 @@ class AccountMove(models.Model):
+         self.ensure_one()
+         if not self.l10n_pe_edi_xml_file:
+             raise UserError(self.env._("Genera y firma el XML antes de enviarlo."))
+-        company = self.company_id
++        company = self.company_id.sudo()  # credenciales SOL restringidas al administrador de FE
+         if not company.l10n_pe_edi_sol_user or not company.l10n_pe_edi_sol_password:
+             raise UserError(self.env._(
+                 "Configura el usuario y clave SOL en Contabilidad > Configuración > Facturación "
+diff --git original/pe_edi_sunat/models/pe_edi_certificate.py odoo19/pe_edi_sunat/models/pe_edi_certificate.py
+index 05c3baf..1a4bb21 100644
+--- original/pe_edi_sunat/models/pe_edi_certificate.py
++++ odoo19/pe_edi_sunat/models/pe_edi_certificate.py
+@@ -27,8 +27,9 @@ class PeEdiCertificate(models.Model):
+ 
+     pfx_file = fields.Binary(string="Archivo .pfx/.p12", required=True, attachment=True)
+     pfx_filename = fields.Char(string="Nombre del archivo")
+-    password = fields.Char(string="Contraseña", help="Contraseña del archivo .pfx. Solo puede verla el "
+-                            "grupo Administrador de Facturación Electrónica.")
++    password = fields.Char(string="Contraseña", groups="pe_edi_sunat.group_pe_edi_manager",
++                           help="Contraseña del archivo .pfx. Solo puede verla el "
++                                "grupo Administrador de Facturación Electrónica.")
+ 
+     is_test = fields.Boolean(
+         string="Es de prueba (autofirmado)", default=True,
+diff --git original/pe_edi_sunat/models/pe_edi_despatch.py odoo19/pe_edi_sunat/models/pe_edi_despatch.py
+index 2ab49d8..6cafb51 100644
+--- original/pe_edi_sunat/models/pe_edi_despatch.py
++++ odoo19/pe_edi_sunat/models/pe_edi_despatch.py
+@@ -30,8 +30,9 @@ class PeEdiDespatch(models.Model):
+     series = fields.Char(default='T001', required=True, size=4)
+     correlativo = fields.Integer(readonly=True, copy=False)
+     partner_id = fields.Many2one('res.partner', string="Destinatario", required=True)
+-    picking_id = fields.Many2one('stock.picking', string="Albarán de origen",
+-                                  help="Opcional: solo si el módulo de Inventario está instalado.")
++    # picking_id (stock.picking) se movió al módulo puente ``pe_edi_sunat_stock``
++    # (auto_install): este módulo no depende de ``stock`` y un Many2one hacia un
++    # modelo que no está instalado impide cargar el registro de Odoo.
+ 
+     issue_date = fields.Date(default=fields.Date.context_today, required=True)
+     motivo_traslado = fields.Selection(MOTIVO_TRASLADO, required=True, default='01')
+@@ -74,7 +75,7 @@ class PeEdiDespatch(models.Model):
+         self.ensure_one()
+         if not self.line_ids:
+             raise UserError(self.env._("Agrega al menos una línea de mercadería."))
+-        certificate = self.company_id.l10n_pe_edi_certificate_id
++        certificate = self.company_id.sudo().l10n_pe_edi_certificate_id
+         if not certificate:
+             raise UserError(self.env._("Configura un certificado digital para la empresa."))
+         if not self.correlativo:
+@@ -120,7 +121,7 @@ class PeEdiDespatch(models.Model):
+         self.ensure_one()
+         if not self.xml_file:
+             self._generate_xml()
+-        company = self.company_id
++        company = self.company_id.sudo()  # credenciales GRE/SOL restringidas al administrador de FE
+         if not (company.l10n_pe_edi_gre_client_id and company.l10n_pe_edi_gre_client_secret):
+             raise UserError(self.env._(
+                 "Configura Client ID/Secret de GRE en Contabilidad > Configuración > Facturación "
+@@ -163,7 +164,7 @@ class PeEdiDespatch(models.Model):
+         self.ensure_one()
+         if not self.ticket:
+             raise UserError(self.env._("Esta guía todavía no tiene un ticket de SUNAT."))
+-        company = self.company_id
++        company = self.company_id.sudo()
+         ruc = company.l10n_pe_edi_get_ruc()
+         try:
+             token = sunat_gre_client.get_access_token(
+diff --git original/pe_edi_sunat/models/res_company.py odoo19/pe_edi_sunat/models/res_company.py
+index e54e280..12753a1 100644
+--- original/pe_edi_sunat/models/res_company.py
++++ odoo19/pe_edi_sunat/models/res_company.py
+@@ -18,11 +18,11 @@ class ResCompany(models.Model):
+     # SOL credentials (billService: Factura/Boleta/Notas)
+     l10n_pe_edi_sol_user = fields.Char(
+         string="Usuario SOL", help="Usuario secundario SOL, sin el RUC (ej: MODDATOS).")
+-    l10n_pe_edi_sol_password = fields.Char(string="Clave SOL")
++    l10n_pe_edi_sol_password = fields.Char(string="Clave SOL", groups="pe_edi_sunat.group_pe_edi_manager")
+ 
+     # GRE OAuth2 credentials (Guía de Remisión Electrónica)
+     l10n_pe_edi_gre_client_id = fields.Char(string="Client ID (GRE)")
+-    l10n_pe_edi_gre_client_secret = fields.Char(string="Client Secret (GRE)")
++    l10n_pe_edi_gre_client_secret = fields.Char(string="Client Secret (GRE)", groups="pe_edi_sunat.group_pe_edi_manager")
+     l10n_pe_edi_gre_submission_url = fields.Char(
+         string="URL de envío GRE",
+         default="https://api-cpe.sunat.gob.pe/v1/contribuyente/gem/comprobantes/guiaremision",
+diff --git original/pe_edi_sunat/models/res_config_settings.py odoo19/pe_edi_sunat/models/res_config_settings.py
+index ee1215e..2c491b3 100644
+--- original/pe_edi_sunat/models/res_config_settings.py
++++ odoo19/pe_edi_sunat/models/res_config_settings.py
+@@ -9,8 +9,10 @@ class ResConfigSettings(models.TransientModel):
+     l10n_pe_edi_environment = fields.Selection(related='company_id.l10n_pe_edi_environment', readonly=False)
+     l10n_pe_edi_certificate_id = fields.Many2one(related='company_id.l10n_pe_edi_certificate_id', readonly=False)
+     l10n_pe_edi_sol_user = fields.Char(related='company_id.l10n_pe_edi_sol_user', readonly=False)
+-    l10n_pe_edi_sol_password = fields.Char(related='company_id.l10n_pe_edi_sol_password', readonly=False)
++    l10n_pe_edi_sol_password = fields.Char(
++        related='company_id.l10n_pe_edi_sol_password', readonly=False, groups='pe_edi_sunat.group_pe_edi_manager')
+     l10n_pe_edi_gre_client_id = fields.Char(related='company_id.l10n_pe_edi_gre_client_id', readonly=False)
+-    l10n_pe_edi_gre_client_secret = fields.Char(related='company_id.l10n_pe_edi_gre_client_secret', readonly=False)
++    l10n_pe_edi_gre_client_secret = fields.Char(
++        related='company_id.l10n_pe_edi_gre_client_secret', readonly=False, groups='pe_edi_sunat.group_pe_edi_manager')
+     l10n_pe_edi_gre_submission_url = fields.Char(
+         related='company_id.l10n_pe_edi_gre_submission_url', readonly=False)
+diff --git original/pe_edi_sunat/security/pe_edi_groups.xml odoo19/pe_edi_sunat/security/pe_edi_groups.xml
+index 7979106..3b8c895 100644
+--- original/pe_edi_sunat/security/pe_edi_groups.xml
++++ odoo19/pe_edi_sunat/security/pe_edi_groups.xml
+@@ -5,19 +5,28 @@
+         <field name="sequence">20</field>
+     </record>
+ 
++    <!-- Odoo 19: los grupos ya no apuntan a una categoría sino a un "privilegio"
++         (res.groups.privilege), que es el que se muestra en la ficha del usuario. -->
++    <record id="res_groups_privilege_pe_edi" model="res.groups.privilege">
++        <field name="name">Facturación Electrónica SUNAT</field>
++        <field name="category_id" ref="module_category_pe_edi"/>
++        <field name="sequence">20</field>
++    </record>
++
+     <!-- Only this group can see/edit certificate passwords, SOL credentials
+          and GRE OAuth2 secrets. Implied by Accounting Administrator so a
+          normal invoicing user cannot read these secrets. -->
+     <record id="group_pe_edi_manager" model="res.groups">
+         <field name="name">Administrador de Facturación Electrónica</field>
+-        <field name="category_id" ref="module_category_pe_edi"/>
++        <field name="privilege_id" ref="res_groups_privilege_pe_edi"/>
+         <field name="implied_ids" eval="[(4, ref('account.group_account_manager'))]"/>
++        <field name="user_ids" eval="[(4, ref('base.user_admin'))]"/>
+         <field name="comment">Puede configurar el certificado digital, las credenciales SOL/GRE y reintentar envíos a SUNAT.</field>
+     </record>
+ 
+     <record id="group_pe_edi_user" model="res.groups">
+         <field name="name">Usuario de Facturación Electrónica</field>
+-        <field name="category_id" ref="module_category_pe_edi"/>
++        <field name="privilege_id" ref="res_groups_privilege_pe_edi"/>
+         <field name="implied_ids" eval="[(4, ref('account.group_account_invoice'))]"/>
+         <field name="comment">Puede emitir y consultar comprobantes electrónicos, sin ver credenciales sensibles.</field>
+     </record>
+diff --git original/pe_edi_sunat/tools/ubl_invoice_builder.py odoo19/pe_edi_sunat/tools/ubl_invoice_builder.py
+index 95b0381..8289eb8 100644
+--- original/pe_edi_sunat/tools/ubl_invoice_builder.py
++++ odoo19/pe_edi_sunat/tools/ubl_invoice_builder.py
+@@ -182,14 +182,28 @@ def _line_tax_info(move, line):
+     return tax, line.price_subtotal, tax_amount
+ 
+ 
++# SUNAT Catálogo 05 (Códigos de tipos de tributos): código -> (Name, TaxTypeCode según UN/ECE 5153,
++# categoría UN/ECE 5305 por defecto). SUNAT rechaza el comprobante (error 2377) si Name o TaxTypeCode
++# no corresponden al código. El original solo acertaba en IGV/IVAP y GRA: los impuestos estándar
++# "0% Ina" (9998), "0% Exo" (9997), Exportación (9995) e ISC (2000) de l10n_pe, y las líneas sin
++# impuesto (que se declaran como inafectas), eran rechazados.
++SUNAT_TRIBUTOS = {
++    '1000': ('IGV', 'VAT', 'S'),
++    '1016': ('IVAP', 'VAT', 'S'),
++    '2000': ('ISC', 'EXC', 'S'),
++    '7152': ('ICBPER', 'OTH', 'S'),
++    '9995': ('EXP', 'FRE', 'G'),
++    '9996': ('GRA', 'FRE', 'Z'),
++    '9997': ('EXO', 'VAT', 'E'),
++    '9998': ('INA', 'FRE', 'O'),
++    '9999': ('OTROS', 'OTH', 'S'),
++}
++
++
+ def _tax_category_and_scheme(tax):
+-    unece = (tax.l10n_pe_edi_unece_category if tax else False) or 'S'
+     tributo = (tax.l10n_pe_edi_tax_code if tax else False) or '9998'
+-    scheme_name = {
+-        '1000': 'IGV', '1016': 'IVAP', '2000': 'ISC', '7152': 'ICBPER',
+-        '9995': 'EXP', '9996': 'GRA', '9997': 'EXO', '9998': 'INA',
+-    }.get(tributo, 'OTROS')
+-    tax_type_code = 'VAT' if tributo in ('1000', '1016') else 'FRE' if tributo == '9996' else 'OTH'
++    scheme_name, tax_type_code, default_unece = SUNAT_TRIBUTOS.get(tributo, SUNAT_TRIBUTOS['9999'])
++    unece = (tax.l10n_pe_edi_unece_category if tax else False) or default_unece
+     # SUNAT Catálogo 07 (Tipo de Afectación del IGV) — required on every tax
+     # category, not just informational. Covers the standard "Gravado -
+     # Operación Onerosa" case exactly (confirmed against the real Beta
+@@ -265,7 +279,9 @@ def _add_header_tax_total(root, move):
+     groups = {}
+     for line in move.invoice_line_ids.filtered(lambda l: l.display_type == 'product'):
+         tax, base, tax_amount = _line_tax_info(move, line)
+-        key = tax.id if tax else 0
++        # Un subtotal por código de tributo, no por impuesto: SUNAT no admite el mismo tributo dos
++        # veces en el resumen (p. ej. el impuesto "0% Ina" y una línea sin impuesto son ambos 9998).
++        key = (tax.l10n_pe_edi_tax_code if tax else False) or '9998'
+         entry = groups.setdefault(key, {'tax': tax, 'base': 0.0, 'amount': 0.0})
+         entry['base'] += base
+         entry['amount'] += tax_amount
+diff --git original/pe_edi_sunat/views/pe_edi_despatch_views.xml odoo19/pe_edi_sunat/views/pe_edi_despatch_views.xml
+index 8527e68..0cd459c 100644
+--- original/pe_edi_sunat/views/pe_edi_despatch_views.xml
++++ odoo19/pe_edi_sunat/views/pe_edi_despatch_views.xml
+@@ -37,7 +37,6 @@
+                             <field name="company_id"/>
+                             <field name="series"/>
+                             <field name="partner_id"/>
+-                            <field name="picking_id"/>
+                             <field name="issue_date"/>
+                         </group>
+                         <group>
+diff --git original/pe_edi_sunat/views/pe_edi_menus.xml odoo19/pe_edi_sunat/views/pe_edi_menus.xml
+index 2105a6c..2e60216 100644
+--- original/pe_edi_sunat/views/pe_edi_menus.xml
++++ odoo19/pe_edi_sunat/views/pe_edi_menus.xml
+@@ -4,7 +4,6 @@
+         <field name="name">Ajustes</field>
+         <field name="res_model">res.config.settings</field>
+         <field name="view_mode">form</field>
+-        <field name="target">inline</field>
+         <field name="context">{'module': 'pe_edi_sunat'}</field>
+     </record>
+ 
+diff --git original/pe_edi_sunat/views/res_config_settings_views.xml odoo19/pe_edi_sunat/views/res_config_settings_views.xml
+index b617832..6902c37 100644
+--- original/pe_edi_sunat/views/res_config_settings_views.xml
++++ odoo19/pe_edi_sunat/views/res_config_settings_views.xml
+@@ -30,14 +30,14 @@
+                         <setting id="pe_edi_sol_setting"
+                                  help="Usuario secundario SOL habilitado para el servicio 'Envío de comprobantes'.">
+                             <field name="l10n_pe_edi_sol_user"/>
+-                            <field name="l10n_pe_edi_sol_password" password="True"/>
++                            <field name="l10n_pe_edi_sol_password" password="True" groups="pe_edi_sunat.group_pe_edi_manager"/>
+                         </setting>
+                     </block>
+                     <block title="Guía de Remisión Electrónica (GRE)" name="pe_edi_gre_setting_container">
+                         <setting id="pe_edi_gre_setting"
+                                  help="Client ID/Secret generados en SUNAT Operaciones en Línea &gt; Empresas &gt; API SUNAT.">
+                             <field name="l10n_pe_edi_gre_client_id"/>
+-                            <field name="l10n_pe_edi_gre_client_secret" password="True"/>
++                            <field name="l10n_pe_edi_gre_client_secret" password="True" groups="pe_edi_sunat.group_pe_edi_manager"/>
+                             <field name="l10n_pe_edi_gre_submission_url"/>
+                         </setting>
+                     </block>
+diff --git original/pe_pos_edi_sunat/__manifest__.py odoo19/pe_pos_edi_sunat/__manifest__.py
+index 4878c13..b58554e 100644
+--- original/pe_pos_edi_sunat/__manifest__.py
++++ odoo19/pe_pos_edi_sunat/__manifest__.py
+@@ -36,7 +36,7 @@ individualmente a SUNAT, 100% válido y sin la complejidad adicional de un resum
+ a SUNAT ocurre de forma síncrona en el mismo request que cierra la venta (igual que "Facturar" en el
+ POS estándar de Odoo); en una conexión muy lenta esto puede demorar unos segundos el cierre del ticket.
+     """,
+-    'version': '18.0.1.0.0',
++    'version': '19.0.1.0.0',
+     'author': "Designweblp",
+     'maintainer': "Designweblp",
+     'category': 'Accounting/Localizations',
+diff --git original/pe_pos_edi_sunat/models/pos_order.py odoo19/pe_pos_edi_sunat/models/pos_order.py
+index f2078b7..abb02cc 100644
+--- original/pe_pos_edi_sunat/models/pos_order.py
++++ odoo19/pe_pos_edi_sunat/models/pos_order.py
+@@ -1,7 +1,7 @@
+ # -*- coding: utf-8 -*-
+ import logging
+ 
+-from odoo import fields, models
++from odoo import api, fields, models
+ from odoo.exceptions import UserError
+ 
+ _logger = logging.getLogger(__name__)
+@@ -13,8 +13,21 @@ class PosOrder(models.Model):
+     l10n_pe_edi_state = fields.Selection(related='account_move.l10n_pe_edi_state', string="Estado SUNAT")
+     l10n_pe_edi_error_message = fields.Text(related='account_move.l10n_pe_edi_error_message')
+     l10n_pe_edi_qr_image = fields.Binary(related='account_move.l10n_pe_edi_qr_image')
++    # Odoo 19: el ticket del POS pinta el QR a partir del texto (qrCodeSrc), igual que l10n_jo_edi_pos
++    l10n_pe_edi_qr_data = fields.Char(related='account_move.l10n_pe_edi_qr_data')
++    # Solo para comprobantes electrónicos peruanos. Un related a l10n_latam_document_number no
++    # basta: l10n_latam lo rellena con el nombre de CUALQUIER factura (p. ej. INV/2026/00010 de
++    # un POS de otra empresa) y el ticket imprimía un "Comprobante SUNAT" que no existe.
+     l10n_pe_edi_document_number = fields.Char(
+-        related='account_move.l10n_latam_document_number', string="Nº comprobante SUNAT")
++        string="Nº comprobante SUNAT", compute='_compute_l10n_pe_edi_document_number',
++        compute_sudo=True)  # como un related: el cajero no necesita permisos sobre account.move
++
++    @api.depends('account_move.l10n_latam_document_number', 'account_move.l10n_pe_edi_is_required')
++    def _compute_l10n_pe_edi_document_number(self):
++        for order in self:
++            move = order.account_move
++            order.l10n_pe_edi_document_number = (
++                move.l10n_latam_document_number if move.l10n_pe_edi_is_required else False)
+ 
+     # ------------------------------------------------------------------
+     # Force a Boleta/Factura for every Peru order, not only invoiced ones
+@@ -62,20 +75,28 @@ class PosOrder(models.Model):
+     def _generate_pos_order_invoice(self):
+         result = super()._generate_pos_order_invoice()
+         for order in self:
+-            move = order.account_move
++            move = order.sudo().account_move  # el core también lee/crea la factura del POS con sudo()
+             config = order.config_id
+             if (move and move.l10n_pe_edi_is_required and config.l10n_pe_edi_auto_send
+                     and move.l10n_pe_edi_state not in ('sent', 'accepted')):
+                 try:
++                    # Igual que el core de Odoo 19, que crea y publica la factura del POS con
++                    # sudo(): el cajero no necesita permisos de Contabilidad para que su venta
++                    # quede declarada ante SUNAT.
+                     move.action_l10n_pe_edi_generate_and_send()
+                 except Exception as e:  # noqa: BLE001 — never let a SUNAT hiccup break the checkout
+                     _logger.warning(
+                         "No se pudo enviar a SUNAT el comprobante de la orden POS %s: %s", order.name, e)
++                    # Si el fallo ocurrió antes de que pe_edi_sunat registrara un estado (p. ej. falta
++                    # configurar el certificado), la orden quedaría sin estado y sin botón de reintento.
++                    if not move.l10n_pe_edi_state:
++                        move.write({'l10n_pe_edi_state': 'error', 'l10n_pe_edi_error_message': str(e)})
++                        self.env['pe.edi.log'].create_log(move, 'send', False, str(e))
+         return result
+ 
+     def action_l10n_pe_edi_retry_send(self):
+         for order in self:
+             if not order.account_move:
+                 raise UserError(self.env._("Esta orden todavía no tiene un comprobante generado."))
+-            order.account_move.action_l10n_pe_edi_generate_and_send()
++            order.account_move.sudo().action_l10n_pe_edi_generate_and_send()
+         return True
+diff --git original/pe_pos_edi_sunat/static/src/js/pos_order_patch.js odoo19/pe_pos_edi_sunat/static/src/js/pos_order_patch.js
+index f842391..6583944 100644
+--- original/pe_pos_edi_sunat/static/src/js/pos_order_patch.js
++++ odoo19/pe_pos_edi_sunat/static/src/js/pos_order_patch.js
+@@ -1,13 +1,17 @@
+ /** @odoo-module **/
++// Odoo 19: el ticket (OrderReceipt) ya no recibe un diccionario armado con
++// export_for_printing(); recibe directamente el registro PosOrder
++// (props.order). Los campos l10n_pe_edi_* de pos.order llegan solos al
++// navegador porque pos.order carga todos sus campos, y se refrescan con la
++// respuesta de sync_from_ui una vez que el servidor generó y envió el
++// comprobante. Aquí solo se agrega el helper para pintar el QR, igual que
++// hace la localización oficial l10n_jo_edi_pos de Odoo 19.
+ import { patch } from "@web/core/utils/patch";
+ import { PosOrder } from "@point_of_sale/app/models/pos_order";
++import { qrCodeSrc } from "@point_of_sale/utils";
+ 
+ patch(PosOrder.prototype, {
+-    export_for_printing(baseUrl, headerData) {
+-        const result = super.export_for_printing(...arguments);
+-        result.l10n_pe_edi_state = this.l10n_pe_edi_state;
+-        result.l10n_pe_edi_document_number = this.l10n_pe_edi_document_number;
+-        result.l10n_pe_edi_qr_image = this.l10n_pe_edi_qr_image;
+-        return result;
++    l10nPeEdiQrSrc() {
++        return this.l10n_pe_edi_qr_data ? qrCodeSrc(this.l10n_pe_edi_qr_data) : "";
+     },
+ });
+diff --git original/pe_pos_edi_sunat/static/src/xml/order_receipt_patch.xml odoo19/pe_pos_edi_sunat/static/src/xml/order_receipt_patch.xml
+index 99557a1..083673a 100644
+--- original/pe_pos_edi_sunat/static/src/xml/order_receipt_patch.xml
++++ odoo19/pe_pos_edi_sunat/static/src/xml/order_receipt_patch.xml
+@@ -1,15 +1,16 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <templates id="template" xml:space="preserve">
++    <!-- Odoo 19: se usa `order` (registro PosOrder) en lugar de `props.data`. -->
+     <t t-name="pe_pos_edi_sunat.OrderReceipt" t-inherit="point_of_sale.OrderReceipt" t-inherit-mode="extension">
+         <xpath expr="//div[hasclass('before-footer')]" position="after">
+-            <div t-if="props.data.l10n_pe_edi_document_number" class="pos-receipt-center-align">
++            <div t-if="order.l10n_pe_edi_document_number" class="pos-receipt-center-align text-center pt-3">
+                 <div class="pos-receipt-order-data">
+-                    Comprobante SUNAT: <t t-esc="props.data.l10n_pe_edi_document_number"/>
++                    Comprobante SUNAT: <t t-esc="order.l10n_pe_edi_document_number"/>
+                 </div>
+-                <div t-if="props.data.l10n_pe_edi_qr_image" class="mb-2">
+-                    <img t-attf-src="data:image/png;base64,{{props.data.l10n_pe_edi_qr_image}}" class="pos-receipt-logo"/>
++                <div t-if="order.l10n_pe_edi_qr_data" class="my-2">
++                    <img t-att-src="order.l10nPeEdiQrSrc()" class="pos-receipt-qrcode"/>
+                 </div>
+-                <div class="pos-receipt-order-data" t-if="props.data.l10n_pe_edi_state !== 'accepted'">
++                <div class="pos-receipt-order-data" t-if="order.l10n_pe_edi_state !== 'accepted'">
+                     (Aún no confirmado por SUNAT — conserva este ticket)
+                 </div>
+                 <div class="pos-receipt-order-data" t-else="">

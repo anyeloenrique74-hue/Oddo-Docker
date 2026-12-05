@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_pe_edi_despatch_form_stock" model="ir.ui.view">
+        <field name="name">pe.edi.despatch.form.inherit.stock</field>
+        <field name="model">pe.edi.despatch</field>
+        <field name="inherit_id" ref="pe_edi_sunat.view_pe_edi_despatch_form"/>
+        <field name="arch" type="xml">
+            <field name="partner_id" position="after">
+                <field name="picking_id" options="{'no_create': True}"/>
+            </field>
+        </field>
+    </record>
+</odoo>

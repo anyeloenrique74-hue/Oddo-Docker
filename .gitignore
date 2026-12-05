@@ -1,0 +1,19 @@
+# Respaldos locales de la base y del filestore: contienen datos, no se suben al repositorio
+backups/
+*.dump
+
+# Certificados digitales y claves privadas (también los de prueba)
+*.pfx
+*.p12
+*.key
+
+# Python (Odoo compila los módulos de ./addons al cargarlos)
+__pycache__/
+*.py[cod]
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

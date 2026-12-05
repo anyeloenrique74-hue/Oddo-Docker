@@ -16,9 +16,10 @@ services:
       retries: 5
 
   odoo:
-    image: odoo:19.0 # cambia por la versión que necesites
+    image: odoo:19.0 # núcleo (core) de la arquitectura plugin
     depends_on:
-      - db
+      db:
+        condition: service_healthy # espera a que PostgreSQL acepte conexiones
     ports:
       - "8010:8069"
     environment:
@@ -27,9 +28,16 @@ services:
       PASSWORD: odoo
     volumes:
       - odoo-web-data:/var/lib/odoo # filestore (adjuntos, sesiones)
-      - ./config:/etc/odoo # configuración
-      - ./addons:/mnt/extra-addons # módulos propios
+      - ./config:/etc/odoo # configuración (addons_path = registro de carpetas de plugins)
+      - ./addons:/mnt/extra-addons # plugins propios del proyecto
+      - ./plugins:/mnt/plugins:ro # paquetes de plugins de terceros, solo lectura
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8069/web/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
 volumes:
   odoo-db-data:
