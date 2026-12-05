@@ -17,6 +17,16 @@ se agregó la **Facturación Electrónica SUNAT** del paquete
 | [`scripts/configurar_sunat_beta.py`](scripts/configurar_sunat_beta.py) | Configura en un paso una empresa peruana para el ambiente Beta de SUNAT |
 | [`tests/prueba_e2e_sunat.py`](tests/prueba_e2e_sunat.py) | Prueba automatizada de punta a punta (29 verificaciones) |
 
+## Equipo
+
+| N° | Apellidos y nombres | Participación |
+|---|---|---|
+| 1 | **Flores Juanan, Zahir Kevin** | Integrante · **Contribuyente del repositorio** |
+| 2 | Enrique Debarbiere, Darikson Anyelo | Integrante |
+| 3 | Vasquez Serafin, Nicol Angely | Integrante |
+| 4 | Campos Flores, Andrea Elida | Integrante |
+| 5 | Diaz Guzman, Geraldine Nicole | Integrante |
+
 ## Estructura del proyecto
 
 ```
@@ -352,4 +362,6 @@ La carpeta `backups/` y los archivos `*.dump` están en `.gitignore`: contienen 
   <https://github.com/luissalvador1987/l10n_pe_accounting_pro> bajo licencia **OPL-1** (Odoo Proprietary License; ver su
   `LICENSE` y `COPYRIGHT`, que se conservan). Se incluyen con fines académicos, como pide la tarea, con los cambios del port
   documentados.
-- El módulo `pe_edi_sunat_stock`, la configuración del despliegue, la documentación y las pruebas son de este proyecto (LGPL-3).
+- El módulo `pe_edi_sunat_stock`, la configuración del despliegue, la documentación y las pruebas son de este proyecto (LGPL-3),
+  desarrollado por el equipo: Flores Juanan, Zahir Kevin (contribuyente); Enrique Debarbiere, Darikson Anyelo;
+  Vasquez Serafin, Nicol Angely; Campos Flores, Andrea Elida; y Diaz Guzman, Geraldine Nicole.
