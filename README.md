@@ -10,9 +10,11 @@ se agregó la **Facturación Electrónica SUNAT** del paquete
 
 | Documento | Contenido |
 |---|---|
+| [`docs/GUIA_REPLICACION.md`](docs/GUIA_REPLICACION.md) | **Qué se hizo y cómo replicarlo**, paso a paso: desde este repositorio o desde cero con el repositorio del docente |
 | [`docs/ARQUITECTURA_PLUGIN.md`](docs/ARQUITECTURA_PLUGIN.md) | **La arquitectura plugin**: patrón microkernel, cómo lo implementa Odoo, plugins del despliegue, contrato, puntos de extensión con código real, ciclo de vida, decisiones y costos |
 | [`plugins/l10n_pe_accounting_pro/PORT_ODOO19.md`](plugins/l10n_pe_accounting_pro/PORT_ODOO19.md) | Qué se cambió del addon original para Odoo 19 y qué errores se corrigieron |
 | [`docs/port-odoo19.patch`](docs/port-odoo19.patch) | Diff completo contra el repositorio original |
+| [`scripts/configurar_sunat_beta.py`](scripts/configurar_sunat_beta.py) | Configura en un paso una empresa peruana para el ambiente Beta de SUNAT |
 | [`tests/prueba_e2e_sunat.py`](tests/prueba_e2e_sunat.py) | Prueba automatizada de punta a punta (29 verificaciones) |
 
 ## Estructura del proyecto
@@ -30,7 +32,9 @@ Oddo-Docker/
 │       ├── l10n_pe_accounting_pro/  # Contabilidad Perú (PLE, detracciones, percepciones, activos…)
 │       ├── pe_pos_edi_sunat/   #     Boleta/Factura electrónica desde el Punto de Venta
 │       └── PORT_ODOO19.md      #     Registro de cambios del port
-├── docs/                       # Documentación de la arquitectura, diff del port y capturas
+├── docs/                       # Arquitectura, guía de replicación, diff del port y capturas
+├── scripts/
+│   └── configurar_sunat_beta.py  # Configuración del ambiente Beta en un paso
 └── tests/
     └── prueba_e2e_sunat.py     # Prueba de punta a punta contra SUNAT Beta
 ```
@@ -193,6 +197,9 @@ También se puede hacer desde **Aplicaciones**: buscar "SUNAT" o "Perú" e insta
 El ambiente Beta de SUNAT acepta cualquier certificado y las credenciales públicas `MODDATOS` / `moddatos`. No requiere
 RUC real ni Clave SOL.
 
+> **Ruta rápida:** [`scripts/configurar_sunat_beta.py`](scripts/configurar_sunat_beta.py) hace los pasos 2 a 5 en un solo
+> comando (y asigna el IGV a los productos del POS). Ver [`docs/GUIA_REPLICACION.md`](docs/GUIA_REPLICACION.md).
+
 1. **Empresa:** país Perú, plan contable peruano (PCGE) y RUC.
 2. **Certificado de pruebas:** se puede generar uno autofirmado (OpenSSL viene en el contenedor de Odoo):
    ```bash
@@ -202,8 +209,8 @@ RUC real ni Clave SOL.
    Súbelo en **Facturación Electrónica SUNAT → Configuración → Certificados digitales** (contraseña `beta`) y pulsa **Validar**.
 3. **Ajustes** (**Facturación Electrónica SUNAT → Configuración → Ajustes**): ambiente **Beta**, el certificado, usuario
    SOL `MODDATOS` y clave `moddatos`.
-4. **Diarios de venta** (**Contabilidad → Configuración → Diarios**): uno para Facturas con serie `F001` y otro para
-   Boletas con serie `B001`, ambos con *Usar documentos* activado.
+4. **Diarios de venta** (**Facturación → Configuración → Diarios**): uno para Facturas con serie `F001` y otro para
+   Boletas con serie `B001`, ambos de tipo *Ventas* y con *¿Usa Documentos?* activado.
 > **Guía de Remisión Electrónica (GRE):** en Beta se puede crear la guía, vincularla a un albarán y **generar y firmar
 > su XML**, pero no enviarla. SUNAT recibe las guías por una API REST que exige un *Client ID* y un *Client Secret* que
 > cada empresa genera en su Menú SOL con su RUC real; no existen credenciales públicas de prueba como `MODDATOS`. El
@@ -211,12 +218,14 @@ RUC real ni Clave SOL.
 > indica que este flujo no se probó en vivo. Con credenciales reales se configuran en **Facturación Electrónica SUNAT →
 > Configuración → Ajustes**, sección *Guía de Remisión Electrónica (GRE)*, y el envío ya es en Producción.
 
-5. **Punto de venta** (opcional; **Punto de Venta → Configuración → Ajustes**, sección *Facturación Electrónica SUNAT*):
-   diario de Boletas, diario de Facturas y cliente genérico para ventas sin identificar.
+5. **Punto de venta** (opcional; **Punto de venta → Configuración → Punto de venta**, abrir o crear la caja de la empresa
+   peruana, sección *Facturación Electrónica SUNAT*): diario de Boletas, diario de Facturas y cliente genérico para
+   ventas sin identificar.
 
 ### Emitir
 
-- **Desde Contabilidad:** crea la factura en el diario F001 (cliente con RUC) o B001 (cliente con DNI), confírmala y pulsa
+- **Desde Facturación** (**Facturación → Clientes → Facturas**): crea la factura en el diario F001 (cliente con RUC) o
+  B001 (cliente con DNI), confírmala y pulsa
   **Generar y enviar a SUNAT**. La pestaña **SUNAT** muestra el estado, la respuesta (CDR), el hash, el XML firmado y el QR.
 - **Desde el Punto de Venta:** abre el POS **Caja SUNAT** (de *PE Company*) y cobra normalmente. Al validar el pago se emite
   y envía el comprobante, y el ticket sale con el número SUNAT y el QR. Los POS de demostración *Mueblería*, *Tienda de ropa*
@@ -245,7 +254,8 @@ docker compose run --rm -T odoo odoo shell -d prueba_sunat --no-http < tests/pru
 docker compose exec db dropdb -U odoo prueba_sunat       # al terminar
 ```
 
-Con `-e ENVIAR_SUNAT=0` después de `-T` se omite el envío a SUNAT (prueba sin Internet).
+Con `-e ENVIAR_SUNAT=0` después de `-T` se omite el envío a SUNAT (prueba sin Internet). PowerShell no admite `<`; ahí
+la segunda línea es `Get-Content -Raw tests/prueba_e2e_sunat.py | docker compose run --rm -T odoo odoo shell -d prueba_sunat --no-http`.
 
 | # | Qué verifica |
 |---|---|
